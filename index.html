@@ -854,7 +854,7 @@ body.flying #crosshair::after { border-color: rgba(130,205,255,0.9); box-shadow:
   (function () {
     var pctEl = document.getElementById('loader-pct'), stEl = document.getElementById('loader-status');
     if (!pctEl || !stEl || !window.setInterval) return;
-    var TOTAL = +"01392973";
+    var TOTAL = +"01395877";
     var fileProto = location.protocol === 'file:';
     var stopped = false, timer = 0;
     function received() {
@@ -4426,10 +4426,11 @@ function makeSeatedFigureMesh(accent = 0x2d5a9e, seed = 1) {
   figPart(p, FIG_GEO_LO.cyl, accentCol, 0.01, 0.61, 0, 0.19, 0.09, 0.145);
   figPart(p, FIG_GEO_LO.box, accentCol, -0.155, 0.9, 0, 0.02, 0.34, 0.04);
   figPart(p, FIG_GEO_LO.cyl, skin, 0.03, 1.14, 0, 0.05, 0.09, 0.05);
-  // 头与头发
+  // 头与头发：后脑勺整片都是头发（从背后看明显是后脑勺，不会露出皮肤被误认为朝后坐）
   figPart(p, FIG_GEO_LO.sph, skin, 0.06, 1.27, 0, 0.142, 0.15, 0.135);
-  figPart(p, FIG_GEO_LO.sph, hair, 0.065, 1.325, 0.01, 0.152, 0.115, 0.142);
-  figPart(p, FIG_GEO_LO.sph, hair, 0.17, 1.24, 0, 0.085, 0.125, 0.13);
+  figPart(p, FIG_GEO_LO.sph, hair, 0.065, 1.33, 0.01, 0.155, 0.115, 0.145);
+  figPart(p, FIG_GEO_LO.sph, hair, 0.125, 1.27, 0, 0.1, 0.145, 0.142);
+  figPart(p, FIG_GEO_LO.sph, hair, 0.18, 1.23, 0, 0.085, 0.125, 0.13);
   if (r() > 0.5) figPart(p, FIG_GEO_LO.cap, hair, 0.22, 1.17, 0.05, 0.042, 0.14, 0.042, -0.3, 0, 0.45);
   return figureMesh(p, 'seated-figure');
 }
@@ -6116,6 +6117,7 @@ function addSeatedStudent(x, z, seed = 'student', accent = 0x2d5a9e) {
   figPart(hp, FIG_GEO_LO.sph, skin, 0, 0, 0, 0.145, 0.154, 0.136);
   figPart(hp, FIG_GEO_LO.hair, hair, 0.015, 0.02, 0, 0.156, 0.156, 0.156, -0.18, 0, 0);
   figPart(hp, FIG_GEO_LO.box, hair, -0.105, 0.075, 0, 0.14, 0.055, 0.22, 0, 0, 0.1);
+  figPart(hp, FIG_GEO_LO.sph, hair, 0.085, 0.005, 0, 0.095, 0.14, 0.132);   // 后脑勺头发（背后看不会露出皮肤）
   if (r() > 0.55) {
     figPart(hp, FIG_GEO_LO.cap, hair, 0.18, -0.02, 0.05, 0.045, 0.18, 0.045, 0, 0, -0.45);
     figPart(hp, FIG_GEO_LO.box, trim, 0.14, 0.08, 0.05, 0.06, 0.045, 0.06);
@@ -8107,7 +8109,7 @@ function removeWorldItem(e) {
 }
 /** 把手中的一件物品放到准星所指的地面（没有物品时返回 false） */
 function tryPlace() {
-  if (GAME.over || !PLAYER.started || PLAYER.paused || inAnyModal() || PLAYER.seated) return false;
+  if (GAME.over || !PLAYER.started || PLAYER.paused || inAnyModal()) return false;
   const s = INV.hotbar[INV.sel];
   if (!s) return false;
   const def = ITEM_DEFS[s.kind];
@@ -8122,20 +8124,22 @@ function tryPlace() {
     playPickupSound(); updateInteractPrompt(true); return true;
   }
   // 沿视线向前找落点：先试地面，再试准星方向 1.6m 处
-  let tx = PLAYER.x + d.x * 1.7, tz = PLAYER.z + d.z * 1.7, ty = PLAYER.y + 0.02;
+  // 坐着时 PLAYER.y 是座面高度（不是脚底），落点要按椅子所在的那层地面来算
+  const footY = PLAYER.seated ? ((PLAYER.seat && PLAYER.seat.fy !== undefined) ? PLAYER.seat.fy : 0) : PLAYER.y;
+  let tx = PLAYER.x + d.x * 1.7, tz = PLAYER.z + d.z * 1.7, ty = footY + 0.02;
   // 往下看时落点随俯仰变近；找地面
   for (let step = 0.4; step <= 4.2; step += 0.2) {
     const px = o.x + d.x * step, py = o.y + d.y * step, pz = o.z + d.z * step;
-    if (py <= PLAYER.y + 0.02 && d.y < -0.05) { tx = px; tz = pz; break; }
+    if (py <= footY + 0.02 && d.y < -0.05) { tx = px; tz = pz; break; }
   }
   // 检查落点是否被挡住，否则退回到玩家面前
   const restY = (s.kind === 'volleyball') ? VOLLEY.diameter / 2 : (def.restOffset !== undefined ? def.restOffset : 0.48);
-  let surf = supportBelow(tx, tz, PLAYER.y + 0.25);
-  if (surf < -50) surf = PLAYER.y;
+  let surf = supportBelow(tx, tz, footY + 0.25);
+  if (surf < -50) surf = footY;
   ty = surf + restY;
   if (pointBlocked(tx, ty, tz, s.kind === 'volleyball' ? Math.min(0.9, VOLLEY.diameter / 2) : 0.12)) {
     tx = PLAYER.x + d.x * 0.9; tz = PLAYER.z + d.z * 0.9;
-    surf = supportBelow(tx, tz, PLAYER.y + 0.25); if (surf < -50) surf = PLAYER.y;
+    surf = supportBelow(tx, tz, footY + 0.25); if (surf < -50) surf = footY;
     ty = surf + restY;
     if (pointBlocked(tx, ty, tz, s.kind === 'volleyball' ? Math.min(0.9, VOLLEY.diameter / 2) : 0.12)) return false;
   }
@@ -8145,11 +8149,12 @@ function tryPlace() {
   updateInteractPrompt(true);
   return true;
 }
-/** 电脑右键（手机「放置」键）：坐着时站起来；对准物品先拾取；对准椅子坐上去；否则放置。
- *  返回是否真的放置了（用于右键长按连发） */
+/** 电脑右键（手机「放置」键）：坐着时按手里的东西放方块 / 扔球 / 喝药水（空手才站起来）；
+ *  对准物品先拾取；对准椅子坐上去；否则放置。返回是否真的放置了（用于右键长按连发） */
 function contextAction() {
   if (GAME.over || !PLAYER.started || PLAYER.paused || inAnyModal()) return false;
-  if (PLAYER.seated) { if (typeof standUpFromSeat === 'function') standUpFromSeat(); return false; }
+  // 坐在椅子上也能正常用右键：手里有方块就放方块、有球/棒/药水就扔出去 / 喝，空手才站起来
+  if (PLAYER.seated) return typeof seatedRightClick === 'function' ? seatedRightClick() : false;
   if (findAimItem()) { tryPickup(); return false; }
   // 对准椅子 / 长椅 / 沙发 → 坐上去（跳跃站起来）。如果椅子前面还挡着墙或方块，就不抢放置
   if (typeof findAimSeat === 'function') {
@@ -8234,7 +8239,7 @@ function updateBlockBreaking(dt) {
   }
 }
 function doAttack() {
-  if (GAME.over || !PLAYER.started || PLAYER.paused || inAnyModal() || PLAYER.seated) return null;
+  if (GAME.over || !PLAYER.started || PLAYER.paused || inAnyModal()) return null;
   const now = performance.now() / 1000;
   // 长按 1 秒后进入连发：默认每 0.1s 一次（每秒 10 次）；排球等道具可以有自己的更快间隔
   const holdFiring = !!(ITEM_WORLD.holdAttack && now - ITEM_WORLD.holdStart >= 1.0);
@@ -9508,7 +9513,10 @@ const BLAST = {
   uniformCount: { value: 0 },
   uniformsKey: null,
   tex: null,
-  ready: false
+  ready: false,
+  _written: -1,          // 上一次写进着色器的洞数（用来判断要不要重写 uniform）
+  _dirty: false,
+  _pos: null
 };
 
 function blastVertInject(src) {
@@ -9589,17 +9597,59 @@ function blastRemoveProps(x, y, z, R) {
     if (dx * dx + dz * dz + vgap * vgap <= RR * RR) c.blastGone = true;
   }
 }
-/** 记录一次爆炸球（视觉挖洞用），最多保留最近的 64 次 */
+/** 记录一次爆炸球（视觉挖洞用）。
+ *  以前超过 64 次就把最早的洞丢掉 → 炸过的墙会「恢复成好墙」，但碰撞里那些洞还在（只是贴图恢复了，其实没修好）。
+ *  现在所有洞都留在 BLAST.holes 里，着色器每帧只取离镜头最近的 64 个（见 updateBlastUniforms），
+ *  走远了再回来、炸再多也一直是破的。 */
 function addBlastHole(x, y, z, R) {
   blastRemoveProps(x, y, z, R);
   BLAST.holes.push({ x, y, z, r: R });
-  if (BLAST.holes.length > BLAST.max) BLAST.holes.shift();
-  BLAST.uniformCount.value = BLAST.holes.length;
-  for (let i = 0; i < BLAST.max; i++) {
-    const h = BLAST.holes[i];
-    if (h) BLAST.uniformHoles.value[i].set(h.x, h.y, h.z, h.r);
-    else BLAST.uniformHoles.value[i].set(0, 0, 0, 0);
+  BLAST._written = -1;
+  BLAST._dirty = true;
+  updateBlastUniforms(camera.position, true);
+}
+
+/** 把最近的 64 个爆炸洞写进着色器 uniform（洞本身都留着，不会「恢复」） */
+function updateBlastUniforms(pos, force = false) {
+  const arr = BLAST.uniformHoles.value;
+  const n = BLAST.holes.length;
+  if (n === 0) {
+    if (BLAST.uniformCount.value !== 0 || force) {
+      BLAST.uniformCount.value = 0;
+      for (let i = 0; i < BLAST.max; i++) arr[i].set(0, 0, 0, 0);
+    }
+    return;
   }
+  if (n <= BLAST.max) {
+    // 不超过 64 个：全部写进着色器（数量没变就不用重写）
+    if (BLAST._written === n && !force) return;
+    for (let i = 0; i < n; i++) { const h = BLAST.holes[i]; arr[i].set(h.x, h.y, h.z, h.r); }
+    for (let i = n; i < BLAST.max; i++) arr[i].set(0, 0, 0, 0);
+    BLAST.uniformCount.value = n;
+    BLAST._written = n;
+    return;
+  }
+  // 超过 64 个：挑离镜头最近的 64 个送进着色器（远处看不到，走近了会自动重新选进来）
+  const cx = pos ? pos.x : 0, cy = pos ? pos.y : 0, cz = pos ? pos.z : 0;
+  const lp = BLAST._pos;
+  if (!force && !BLAST._dirty && lp) {
+    const mx = cx - lp.x, my = cy - lp.y, mz = cz - lp.z;
+    if (mx * mx + my * my + mz * mz < 2.25 && BLAST._written === BLAST.max) return;   // 镜头没怎么动就不用重排
+  }
+  const order = [];
+  for (let i = 0; i < n; i++) {
+    const h = BLAST.holes[i];
+    const dx = h.x - cx, dy = h.y - cy, dz = h.z - cz;
+    order.push({ i, d: dx * dx + dy * dy + dz * dz });
+  }
+  order.sort((a, b) => a.d - b.d);
+  const k = Math.min(BLAST.max, n);
+  for (let i = 0; i < k; i++) { const h = BLAST.holes[order[i].i]; arr[i].set(h.x, h.y, h.z, h.r); }
+  for (let i = k; i < BLAST.max; i++) arr[i].set(0, 0, 0, 0);
+  BLAST.uniformCount.value = k;
+  BLAST._written = k;
+  BLAST._dirty = false;
+  BLAST._pos = { x: cx, y: cy, z: cz };
 }
 
 /* ------------------------------ 弹坑（可走进去的地面坑） ------------------------------ */
@@ -9714,6 +9764,8 @@ function blastOpensCollider(c, x, y, z) {
 function resetBlast() {
   BLAST.holes.length = 0;
   BLAST.uniformCount.value = 0;
+  BLAST._written = -1; BLAST._dirty = true; BLAST._pos = null;
+  for (let i = 0; i < BLAST.max; i++) BLAST.uniformHoles.value[i].set(0, 0, 0, 0);
   if (typeof COLLIDERS !== 'undefined') for (const c of COLLIDERS) c.blastGone = false;
   for (const c of BLAST.craters) {
     if (c.mesh) {
@@ -10193,6 +10245,21 @@ function sitOnSeat(seat) {
   PLAYER.camY = seat.y + SEAT_EYE;
   const cb = $('#btn-crouch'); if (cb) cb.classList.remove('on');
   document.body.classList.add('seated');
+  return true;
+}
+
+/** 坐着时点鼠标右键（手机「放置」键）：
+ *  · 手里有方块类物品（橡木木板 / 白色羊毛 / TNT）→ 就坐着直接放到准星指着的地方；
+ *  · 手里是球 / 球棒 / 药水等 → 就坐着把球扔出去（走 doAttack 的投掷逻辑）；
+ *  · 空手或什么都没对准 → 站起来。
+ *  返回 true 表示「已经处理掉了」（这次右键不要再去走 放置 / 坐下 / 长按连放）。 */
+function seatedRightClick() {
+  if (!PLAYER.seated) return false;
+  const s = INV.hotbar[INV.sel];
+  const def = s ? ITEM_DEFS[s.kind] : null;
+  if (def && def.block) { tryPlace(); return true; }          // 放方块（放不了就是放不了，不会因此站起来）
+  if (def) { doAttack(); return true; }                       // 扔球 / 用球棒击球 / 喝药水
+  standUpFromSeat();                                           // 空手 → 站起来
   return true;
 }
 
@@ -12639,6 +12706,8 @@ function gameLoop(now) {
   }
   updatePlayer(dt, t);
   updateEnvironment(dt, t);
+  // 爆炸洞的着色器 uniform：只把离镜头最近的 64 个送进去（洞本身全部保留，不会「恢复」）
+  if (typeof updateBlastUniforms === 'function') updateBlastUniforms(camera.position);
   if (typeof updateItems === 'function') updateItems(dt, t);
   updateFansAndFlags(dt, t);
   updateAudio(dt);
