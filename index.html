@@ -854,7 +854,7 @@ body.flying #crosshair::after { border-color: rgba(130,205,255,0.9); box-shadow:
   (function () {
     var pctEl = document.getElementById('loader-pct'), stEl = document.getElementById('loader-status');
     if (!pctEl || !stEl || !window.setInterval) return;
-    var TOTAL = +"01397379";
+    var TOTAL = +"01398256";
     var fileProto = location.protocol === 'file:';
     var stopped = false, timer = 0;
     function received() {
@@ -8053,7 +8053,7 @@ function findAimPlacedBlock(maxDist = 3.6) {
  *    不会再像以前那样「跳过这个面、把方块丢到后面更远的另一个表面上」。
  *  · 命中面本身不在网格上时（0.3m 厚的墙内侧、花坛顶、树干……），命中的那一格按「命中点往面里退
  *    0.5mm 取整」再加一格法线来算：格子始终落在命中面外侧，不会压住命中物体。 */
-function findPlaceTarget(maxDist = 4.5) {
+function findPlaceTarget(maxDist = 4.5, opts = null) {
   const o = viewOrigin(), d = viewDirVec();
   let hit = null;
   for (const c of COLLIDERS) {
@@ -8079,9 +8079,10 @@ function findPlaceTarget(maxDist = 4.5) {
   const nx = ax === 'x' ? side : 0, ny = ax === 'y' ? side : 0, nz = ax === 'z' ? side : 0;
   // 命中的那一格 = 命中点往命中面里退 0.5mm 取整；放置格 = 那一格沿法线平移 1 格
   const inside = -side * 0.0005;
-  let cx = Math.floor(hit.x + (ax === 'x' ? inside : 0)) + 0.5 + nx;
-  let cy = Math.floor(hit.y + (ax === 'y' ? inside : 0)) + 0.5 + ny;
-  let cz = Math.floor(hit.z + (ax === 'z' ? inside : 0)) + 0.5 + nz;
+  const hcx = Math.floor(hit.x + (ax === 'x' ? inside : 0)) + 0.5;
+  const hcy = Math.floor(hit.y + (ax === 'y' ? inside : 0)) + 0.5;
+  const hcz = Math.floor(hit.z + (ax === 'z' ? inside : 0)) + 0.5;
+  let cx = hcx + nx, cy = hcy + ny, cz = hcz + nz;
   // 保险：放置格不能压住命中的那个碰撞盒（非整格对齐的厚墙等极端情况），压住就沿法线再往外挪一格
   const hc = hit.col;
   const overlapsHit = (px, py, pz) => {
@@ -8089,17 +8090,29 @@ function findPlaceTarget(maxDist = 4.5) {
     const e = 1e-4;
     return px + 0.5 > hc.x0 + e && px - 0.5 < hc.x1 - e && py + 0.5 > hc.y0 + e && py - 0.5 < hc.y1 - e && pz + 0.5 > hc.z0 + e && pz - 0.5 < hc.z1 - e;
   };
+  const usable = (px, py, pz) => {
+    if (overlapsHit(px, py, pz)) return false;
+    // 不能放进自己的碰撞箱（跳起来碰撞箱离地时就能在脚下放）
+    if (px + 0.5 > PLAYER.x - PLAYER.radius && px - 0.5 < PLAYER.x + PLAYER.radius &&
+        pz + 0.5 > PLAYER.z - PLAYER.radius && pz - 0.5 < PLAYER.z + PLAYER.radius &&
+        py + 0.5 > PLAYER.y + 0.001 && py - 0.5 < PLAYER.y + PLAYER.height) return false;
+    // 目标格必须是空的（不能嵌进墙、地面或其他方块里）
+    if (pointBlocked(px, py, pz, 0.45)) return false;
+    // 距离限制（与我的世界的放置距离一致，约 4.5 格）
+    if (Math.hypot(px - o.x, py - o.y, pz - o.z) > maxDist + 0.8) return false;
+    return true;
+  };
   for (let k = 0; k < 4 && overlapsHit(cx, cy, cz); k++) { cx += nx; cy += ny; cz += nz; }
-  if (overlapsHit(cx, cy, cz)) return null;
-  // 跳过与玩家重叠的格子（不把方块放进自己身体里）；跳起来碰撞箱离地时就能在脚下放
-  if (cx + 0.5 > PLAYER.x - PLAYER.radius && cx - 0.5 < PLAYER.x + PLAYER.radius &&
-      cz + 0.5 > PLAYER.z - PLAYER.radius && cz - 0.5 < PLAYER.z + PLAYER.radius &&
-      cy + 0.5 > PLAYER.y + 0.001 && cy - 0.5 < PLAYER.y + PLAYER.height) return null;
-  // 目标格必须是空的（不能嵌进墙、地面或其他方块里）
-  if (pointBlocked(cx, cy, cz, 0.45)) return null;
-  // 距离限制（与我的世界的放置距离一致，约 4.5 格）
-  if (Math.hypot(cx - o.x, cy - o.y, cz - o.z) > maxDist + 0.8) return null;
-  return { x: cx, y: cy, z: cz, t: hit.t, nx, ny, nz };
+  if (usable(cx, cy, cz)) return { x: cx, y: cy, z: cz, t: hit.t, nx, ny, nz };
+  // 一直按住放置键时（opts.hold）：准星正对着的那一格放不下（被自己身体 / 已有方块占住）→
+  // 就在命中那一列往上叠（像继续往上垒墙），长按不会「放一会儿就停」。
+  if (opts && opts.hold) {
+    for (let k = 1; k <= 6; k++) {
+      const px = hcx, py = hcy + k, pz = hcz;
+      if (usable(px, py, pz)) return { x: px, y: py, z: pz, t: hit.t, nx: 0, ny: 1, nz: 0 };
+    }
+  }
+  return null;
 }
 function destroyPlacedBlocks(x, y, z, R) {
   for (const b of (WORLD.placedBlocks || []).slice()) if (Math.hypot(b.x - x, b.y - y, b.z - z) <= R) removePlacedBlock(b, true);
@@ -8122,7 +8135,8 @@ function removeWorldItem(e) {
   const i = ITEM_WORLD.entities.indexOf(e); if (i >= 0) ITEM_WORLD.entities.splice(i, 1);
 }
 /** 把手中的一件物品放到准星所指的地面（没有物品时返回 false） */
-function tryPlace() {
+/** 把手中的一件物品放到准星所指的地面（没有物品时返回 false）；opts.hold = 长按连发（放不下时往上叠） */
+function tryPlace(opts = null) {
   if (GAME.over || !PLAYER.started || PLAYER.paused || inAnyModal()) return false;
   const s = INV.hotbar[INV.sel];
   if (!s) return false;
@@ -8131,7 +8145,7 @@ function tryPlace() {
   // 方块物品（橡木木板 / 白色羊毛 / TNT）：我的世界式放置 —— 从眼睛沿准星发射射线，找最近的表面
   // （墙、地面、屋顶、已有方块……），把方块贴在准星所指的那个面外侧；不再无视俯仰角一律放到“前方 2.2m 的地面上”
   if (def.block) {
-    const target = findPlaceTarget(4.5);
+    const target = findPlaceTarget(4.5, opts);
     if (!target) return false;
     if (!invConsumeSelected(1)) return false;
     placeBlockAt(s.kind, target.x, target.y, target.z);
@@ -8181,7 +8195,8 @@ function contextAction() {
   }
   return tryPlace();
 }
-/** 放置键长按连发（手机长按「放置」按钮 / 电脑按住右键）：第一次按下已经放了一次，按住约 0.35 秒后每 0.22 秒再放一次 */
+/** 放置键长按连发（手机长按「放置」按钮 / 电脑按住右键）：第一次按下已经放了一次，按住约 0.3 秒后每 0.18 秒再放一次。
+ *  连发时把 opts.hold 传下去：准星那一格被自己身体 / 方块占住时改成往上叠，长按不会「放一会儿就停」。 */
 function startHoldPlace() {
   if (!PLAYER.started || GAME.over) return;
   if (!ITEM_WORLD.holdPlace) { ITEM_WORLD.holdPlace = true; ITEM_WORLD.holdPlaceStart = performance.now() / 1000; ITEM_WORLD.placeCd = 0; }
@@ -8191,10 +8206,10 @@ function updateHoldPlace() {
   if (!ITEM_WORLD.holdPlace) return;
   if (!PLAYER.started || GAME.over || inAnyModal() || document.body.classList.contains('photo-mode')) { stopHoldPlace(); return; }
   const now = performance.now() / 1000;
-  if (now - ITEM_WORLD.holdPlaceStart < 0.35) return;
+  if (now - ITEM_WORLD.holdPlaceStart < 0.3) return;
   if (now < ITEM_WORLD.placeCd) return;
-  ITEM_WORLD.placeCd = now + 0.22;
-  tryPlace();
+  ITEM_WORLD.placeCd = now + 0.18;
+  tryPlace({ hold: true });
 }
 
 /* ------------------------------ 攻击 / 投掷 ------------------------------ */
@@ -10811,7 +10826,12 @@ function bindInput() {
       else if (!PLAYER.pointerLocked && !PLAYER.testMode) requestPointerLock();
     } else if (e.button === 2) {
       // 右键：对准物品先拾取，否则放置；右键按住同样可以连续放置
-      if (PLAYER.pointerLocked || PLAYER.testMode) { if (contextAction()) startHoldPlace(); }
+      // （手里拿方块时，就算第一下没放上 —— 比如准星那一格被自己占着 —— 也照样进入长按连发，之后会继续往上叠）
+      if (PLAYER.pointerLocked || PLAYER.testMode) {
+        const placed = contextAction();
+        const sel = invSelected(); const sdef = sel ? ITEM_DEFS[sel.kind] : null;
+        if (placed || (sdef && sdef.block)) startHoldPlace();
+      }
     }
   });
   window.addEventListener('mouseup', () => { PLAYER.dragging = false; stopHoldAttack(); stopHoldPlace(); });
@@ -11216,7 +11236,8 @@ function updateFlight(dt, input) {
   }
   const sup = supportBelow(PLAYER.x, PLAYER.z, PLAYER.y + 0.3);
   if (sup > -50 && PLAYER.y < sup) { PLAYER.y = sup + 0.02; if (PLAYER.vy < 0) PLAYER.vy = 0; }
-  if (PLAYER.y > 90) { PLAYER.y = 90; if (PLAYER.vy > 0) PLAYER.vy = 0; }
+  // 飞行高度上限（以前是 90m，飞高一点就再也上不去了）
+  if (PLAYER.y > 320) { PLAYER.y = 320; if (PLAYER.vy > 0) PLAYER.vy = 0; }
   PLAYER.onGround = false; PLAYER.state = 'walk'; PLAYER.climb = null; PLAYER.climbCand = null;
   PLAYER.speedNow = Math.hypot(PLAYER.vx, PLAYER.vz);
   if (typeof maybeStartPolice === 'function') maybeStartPolice();
