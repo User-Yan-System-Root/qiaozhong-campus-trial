@@ -854,7 +854,7 @@ body.flying #crosshair::after { border-color: rgba(130,205,255,0.9); box-shadow:
   (function () {
     var pctEl = document.getElementById('loader-pct'), stEl = document.getElementById('loader-status');
     if (!pctEl || !stEl || !window.setInterval) return;
-    var TOTAL = +"01395877";
+    var TOTAL = +"01397379";
     var fileProto = location.protocol === 'file:';
     var stopped = false, timer = 0;
     function received() {
@@ -7212,6 +7212,11 @@ const VOLLEY = { baseDiameter: 0.21, diameter: 0.21, min: 0.02, max: 1.72 };
 if (typeof WORLD !== 'undefined') WORLD.placedBlocks = WORLD.placedBlocks || [];
 const INV = { hotbar: new Array(9).fill(null), bag: new Array(27).fill(null), sel: 0 };
 const ITEM_WORLD = { entities: [], nextId: 1, hand: null, handKind: null, handSizeKey: '', swing: 0, swingT: 0, cd: 0, promptT: 0, prompt: '', holdAttack: false, holdStart: 0, breakBlock: null, breakT: 0, breakFx: 0, holdPlace: false, holdPlaceStart: 0, placeCd: 0 };
+/** 丢出去 / 仍在地上的临时物品（球、TNT、扔下的东西）的生命周期：
+ *  · 停住 22 秒后开始淡出，淡出 1.4 秒后移除；一直在飞的（比如排球）最多 60 秒
+ *  · 临时物品最多同时 48 个，超了就让最早停住的那几个先淡出（避免一直丢球越堆越卡）
+ *  · 场景里原本摆着的物品（keep）永远保留；玩家放的方块不走这里（永不消失） */
+const LOOSE_ITEM = { max: 48, restLife: 30, maxAge: 60, fade: 1.5 };
 const CREATURES = [];
 const GAME = { over: false, overReason: '', police: null, policeActive: false, policeDist: 999, started: false, pvp: false, pvpDifficulty: 'easy' };
 const POLICE_HOME = { x: 0, y: 0, z: 70.5 };
@@ -7308,6 +7313,14 @@ function initItemTextures() {
   };
 }
 
+const ITEM_MESH_SHARED = {};
+/** 同一种物品共用的几何体 + 材质（球 / 方块），避免每次投掷、放置都新建一套 */
+function sharedItemMesh(kind, make) {
+  let c = ITEM_MESH_SHARED[kind];
+  if (!c) { c = make(); ITEM_MESH_SHARED[kind] = c; }
+  return c;
+}
+
 function makeItemMesh(kind, opts = {}) {
   initItemTextures();
   const def = ITEM_DEFS[kind]; const g = new THREE.Group();
@@ -7326,17 +7339,15 @@ function makeItemMesh(kind, opts = {}) {
     const head = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.014, 8, 26), frameMat); head.scale.set(0.78, 1, 1); head.position.y = 0.0; g.add(head);
     const strings = new THREE.Mesh(new THREE.PlaneGeometry(0.22, 0.28), new THREE.MeshBasicMaterial({ color: 0xe9e6d8, transparent: true, opacity: 0.28, side: THREE.DoubleSide, wireframe: true })); strings.position.y = 0.0; g.add(strings);
     g.userData.centerY = 0.0;
-  } else if (kind === 'baseball') {
-    const m = new THREE.Mesh(new THREE.SphereGeometry(0.075, 18, 14), new THREE.MeshStandardMaterial({ map: ITEM_TEX.baseball, roughness: 0.62 })); m.castShadow = true; g.add(m);
-  } else if (kind === 'basketball') {
-    const m = new THREE.Mesh(new THREE.SphereGeometry(0.24, 22, 16), new THREE.MeshStandardMaterial({ map: ITEM_TEX.basketball, roughness: 0.82 })); m.castShadow = true; g.add(m);
-  } else if (kind === 'soccer') {
-    const m = new THREE.Mesh(new THREE.SphereGeometry(0.22, 22, 16), new THREE.MeshStandardMaterial({ map: ITEM_TEX.soccer, roughness: 0.62 })); m.castShadow = true; g.add(m);
-  } else if (kind === 'volleyball') {
-    const m = new THREE.Mesh(new THREE.SphereGeometry(0.105, 24, 18), new THREE.MeshStandardMaterial({ map: ITEM_TEX.volleyball, roughness: 0.72 })); m.castShadow = true; g.add(m);
-    g.userData.centerY = 0;
+  } else if (kind === 'baseball' || kind === 'basketball' || kind === 'soccer' || kind === 'volleyball') {
+    // 球：几何体 / 材质按种类共用（一直丢球时不再每颗球都新建一套，省内存也少切状态）
+    const spec = { baseball: [0.075, 18, 14, 0.62], basketball: [0.24, 22, 16, 0.82], soccer: [0.22, 22, 16, 0.62], volleyball: [0.105, 24, 18, 0.72] }[kind];
+    const c = sharedItemMesh(kind, () => ({ geo: new THREE.SphereGeometry(spec[0], spec[1], spec[2]), mat: new THREE.MeshStandardMaterial({ map: ITEM_TEX[kind], roughness: spec[3] }) }));
+    const m = new THREE.Mesh(c.geo, c.mat); m.castShadow = true; g.add(m);
+    if (kind === 'volleyball') g.userData.centerY = 0;
   } else if (kind === 'oak_planks' || kind === 'white_wool') {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ map: ITEM_TEX[kind], roughness: kind === 'white_wool' ? 0.96 : 0.82 })); m.castShadow = true; m.receiveShadow = true; g.add(m);
+    const c = sharedItemMesh(kind, () => ({ geo: new THREE.BoxGeometry(1, 1, 1), mat: new THREE.MeshStandardMaterial({ map: ITEM_TEX[kind], roughness: kind === 'white_wool' ? 0.96 : 0.82 }) }));
+    const m = new THREE.Mesh(c.geo, c.mat); m.castShadow = true; m.receiveShadow = true; g.add(m);
     g.userData.centerY = 0;
   } else if (kind === 'potion_regen' || kind === 'potion_plus') {
     const col = kind === 'potion_regen' ? 0xe04a4a : 0x59c46a;
@@ -7372,9 +7383,11 @@ function spawnWorldItem(kind, x, y, z, opts = {}) {
     id: ITEM_WORLD.nextId++, kind, group, def,
     x, y, z, vx: 0, vy: 0, vz: 0, state: 'world', home: { x, y, z },
     hitSet: null, age: 0, spin: 0, spawnT: 0,
-    radius: def.radius || 0.1, noGravity: !!def.noGravity
+    radius: def.radius || 0.1, noGravity: !!def.noGravity,
+    keep: !!opts.keep, idle: 0, expireAt: 0, baseScale: 1
   };
   if (kind === 'volleyball') { e.radius = VOLLEY.diameter / 2; group.scale.setScalar(VOLLEY.diameter / VOLLEY.baseDiameter); }
+  e.baseScale = group.scale.x || 1;
   group.position.set(x, y, z);
   if (opts.yaw !== undefined) group.rotation.y = opts.yaw;
   if (opts.tilt) group.rotation.z = opts.tilt;
@@ -7411,6 +7424,8 @@ function buildItems() {
   spawnWorldItem('bat', -29.0, 0.49, 7.9, { yaw: 0.9, tilt: 0.08 });
   // 体育馆入口的 TNT 箱旁
   spawnWorldItem('tnt', -32.2, UG.floor + 0.27, 8.4);
+  // 场景里原本摆着的物品永远保留（不会像丢出去的球那样过一会儿淡出）
+  for (const e of ITEM_WORLD.entities) e.keep = true;
 }
 
 /* ------------------------------ 背包 ------------------------------ */
@@ -7985,8 +8000,7 @@ function placeBlockAt(kind, x, y, z) {
   WORLD.placedBlocks = WORLD.placedBlocks || [];
   const key = blockCellKey(x, y, z);
   if (WORLD.placedBlocks.some(b => b.key === key)) return null;
-  // 控制总量，避免 NPC 无限堆方块
-  if (WORLD.placedBlocks.length > 260) { const old = WORLD.placedBlocks.shift(); removePlacedBlock(old, true); }
+  // 玩家放的方块永不消失（以前超过 260 块会把最早的挤掉，堆高了飞下去会发现下面的方块和碰撞箱都没了）
   const mesh = makeItemMesh(kind, { block: true }); mesh.position.set(x, y, z); mesh.castShadow = true; mesh.receiveShadow = true; scene.add(mesh);
   const col = addCollider(x - 0.5, x + 0.5, y - 0.5, y + 0.5, z - 0.5, z + 0.5, { tag: 'placed-block', climbable: true });
   const b = { kind, x, y, z, mesh, col, key };
@@ -8198,6 +8212,8 @@ function spawnProjectile(kind, origin, velocity, opts = {}) {
     else { e.radius = VOLLEY.diameter / 2; e.group.scale.setScalar(VOLLEY.diameter / VOLLEY.baseDiameter); }
   }
   e.group.position.set(e.x, e.y, e.z);
+  e.baseScale = e.group.scale.x || 1;
+  e.idle = 0; e.expireAt = 0;
   scene.add(e.group); ITEM_WORLD.entities.push(e);
   e.group.traverse(o => { if (o.isMesh) o.castShadow = true; });
   return e;
@@ -8555,6 +8571,33 @@ function moveBallWithBounce(e, dt) {
   }
   return surf;
 }
+/** 清理丢出去 / 仍在地上的临时物品：停住一会儿就淡出消失，超出数量上限时最早停住的先走；
+ *  场景原本摆着的（keep）不动，玩家放的方块不在这里管（永不消失）。 */
+function updateLooseItems(dt) {
+  const now = performance.now() / 1000;
+  const ents = ITEM_WORLD.entities;
+  const loose = [];
+  for (let i = ents.length - 1; i >= 0; i--) {
+    const e = ents[i];
+    if (e.keep) continue;
+    if (e.expireAt) {
+      const k = 1 - (now - e.expireAt) / LOOSE_ITEM.fade;
+      if (k <= 0.04) { removeWorldItem(e); continue; }
+      e.group.scale.setScalar((e.baseScale || 1) * k);
+      continue;
+    }
+    if (e.state === 'world') e.idle = (e.idle || 0) + dt;
+    if ((e.state === 'world' && e.idle > LOOSE_ITEM.restLife) || e.age > LOOSE_ITEM.maxAge) { e.expireAt = now; continue; }
+    loose.push(e);
+  }
+  // 超过上限：让最早扔出来、已经停住的那几个开始淡出
+  if (loose.length > LOOSE_ITEM.max) {
+    const rest = loose.filter(e => e.state === 'world').sort((a, b) => a.id - b.id);
+    let over = loose.length - LOOSE_ITEM.max;
+    for (const e of rest) { if (over <= 0) break; e.expireAt = now; over--; }
+  }
+}
+
 function updateProjectiles(dt) {
   for (let i = ITEM_WORLD.entities.length - 1; i >= 0; i--) {
     const e = ITEM_WORLD.entities[i];
@@ -8986,6 +9029,7 @@ function updateItems(dt, t) {
     if (typeof updatePvpHud === 'function') updatePvpHud();
   }
   updateProjectiles(dt);
+  updateLooseItems(dt);
   updateFX(dt);
   respawnCreatures(dt);
   updateGuards(dt);
