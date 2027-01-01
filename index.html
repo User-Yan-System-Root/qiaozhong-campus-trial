@@ -854,7 +854,7 @@ body.flying #crosshair::after { border-color: rgba(130,205,255,0.9); box-shadow:
   (function () {
     var pctEl = document.getElementById('loader-pct'), stEl = document.getElementById('loader-status');
     if (!pctEl || !stEl || !window.setInterval) return;
-    var TOTAL = +"01402615";
+    var TOTAL = +"01407281";
     var fileProto = location.protocol === 'file:';
     var stopped = false, timer = 0;
     function received() {
@@ -11653,6 +11653,8 @@ function setupDebugAPI() {
    60 — 自定义后处理：HDR 场景 → 泛光 → ACES 色调映射 → 暗角与胶片颗粒
    ========================================================================== */
 const POST = { ready: false, supported: true, bloom: true, samples: 2, exposure: 1.0, bloomStrength: 0.52 };
+/* 回前台软刷新状态：只重置 GPU 资源（纹理/几何缓冲/阴影/后处理 RT），绝不碰任何游戏状态。 */
+const SOFT_RELOAD = { count: 0, lastReason: '', lastAt: 0, textures: 0, geometries: 0, shadowPending: false, waitingRestore: false };
 
 function initPost() {
   try {
@@ -11864,7 +11866,8 @@ function renderFrame(dt, t) {
   // 阴影贴图降频：均衡/流畅档每 4 帧更新一次，电影档每 2 帧一次（阴影通道很吃显卡，静态校园几乎看不出差别）
   if (renderer.shadowMap.enabled) {
     renderer.shadowMap.autoUpdate = false;
-    renderer.shadowMap.needsUpdate = (quality === 'high') ? (frameNo % 2 === 0) : (frameNo % 4 === 0);
+    if (SOFT_RELOAD.shadowPending) { renderer.shadowMap.needsUpdate = true; SOFT_RELOAD.shadowPending = false; }
+    else renderer.shadowMap.needsUpdate = (quality === 'high') ? (frameNo % 2 === 0) : (frameNo % 4 === 0);
     frameNo++;
   }
   // 「均衡」也直接走硬件色调映射：省掉整条 HDR 泛光后处理链（场景 RT + 亮度 + 4 次模糊 + 合成），
@@ -11989,6 +11992,92 @@ function applyQuality(level) {
   if (POST.ready) createPostTargets();
   if (typeof updateQualityUI === 'function') updateQualityUI();
   window.__RENDER_SCALE__ = +(basePixelRatio(level) * ADAPT.scale).toFixed(2);
+}
+
+/* ------------------------------ 回前台软刷新（v1.19.7） ------------------------------ */
+/**
+ * 手机切到别的应用一段时间后，浏览器可能回收/损坏 WebGL 的 GPU 纹理或缓冲区（页面没崩、上下文也可能没报 lost）。
+ * 现象：墙面、地面这些贴了图的材质变黑，纯色材质（树、花、人物）还正常。
+ * 这里把场景里仍在使用的 CanvasTexture 全部标记重新上传、几何属性重新上传、阴影贴图重建、后处理 RT 重建，并立刻重绘一帧。
+ * 只动渲染资源；玩家坐标/视角、背包、已放方块、物品实体、天气和所有游戏进度完全保留。
+ */
+function softReloadRendering(reason = 'resume') {
+  if (typeof bootDone === 'undefined' || !bootDone || !renderer || !scene || !camera) return null;
+  const gl = renderer.getContext();
+  if (gl.isContextLost()) {
+    // 等浏览器把 WebGL 上下文恢复（Three.js 自己的 restored 监听先跑），再重传所有资源
+    if (!SOFT_RELOAD.waitingRestore) {
+      SOFT_RELOAD.waitingRestore = true;
+      canvas.addEventListener('webglcontextrestored', () => {
+        SOFT_RELOAD.waitingRestore = false;
+        if (!document.hidden) softReloadRendering('context-restored');
+      }, { once: true });
+    }
+    return { deferred: true, reason };
+  }
+  const textures = new Set(), materials = new Set(), geometries = new Set();
+  const markTexture = (t) => {
+    if (!t || !t.isTexture || t.isRenderTargetTexture || textures.has(t)) return;
+    textures.add(t); t.needsUpdate = true;
+  };
+  const markMaterial = (m) => {
+    if (!m || materials.has(m)) return;
+    materials.add(m);
+    for (const key of Object.keys(m)) {
+      if (key === 'uniforms' || key === 'userData' || key === 'defines') continue;
+      let v; try { v = m[key]; } catch (e) { continue; }
+      if (v && v.isTexture) markTexture(v);
+    }
+    if (m.uniforms) for (const u of Object.values(m.uniforms)) {
+      const v = u && u.value;
+      if (v && v.isTexture) markTexture(v);
+      else if (Array.isArray(v)) for (const item of v) if (item && item.isTexture) markTexture(item);
+    }
+  };
+  const markAttribute = (a) => {
+    if (!a) return;
+    if (a.isBufferAttribute) a.needsUpdate = true;
+    else if (a.isInterleavedBufferAttribute && a.data) a.data.needsUpdate = true;
+  };
+  const markGeometry = (g) => {
+    if (!g || geometries.has(g)) return;
+    geometries.add(g);
+    for (const a of Object.values(g.attributes || {})) markAttribute(a);
+    markAttribute(g.index);
+    for (const list of Object.values(g.morphAttributes || {})) for (const a of list) markAttribute(a);
+  };
+  scene.traverse(o => {
+    if (o.geometry) markGeometry(o.geometry);
+    if (o.isInstancedMesh) { markAttribute(o.instanceMatrix); if (o.instanceColor) markAttribute(o.instanceColor); }
+    if (o.material) { if (Array.isArray(o.material)) o.material.forEach(markMaterial); else markMaterial(o.material); }
+  });
+  if (scene.background && scene.background.isTexture) markTexture(scene.background);
+  for (const t of [TEX, ITEM_TEX, GUARD_LABEL_TEX]) {   // 物品/警卫标签等按需创建的缓存纹理也一起标记（存在的才传）
+    if (!t) continue;
+    for (const v of Object.values(t)) if (v && v.isTexture) markTexture(v);
+  }
+
+  // 阴影贴图：丢弃旧的 GPU 目标，下一帧必定重新渲染一次（否则均衡/流畅档还要等最多 4 帧）
+  let shadows = 0;
+  scene.traverse(o => {
+    if (!o.isLight || !o.shadow) return;
+    const s = o.shadow;
+    for (const key of ['map', 'mapPass']) if (s[key]) { try { s[key].dispose(); } catch (e) { } s[key] = null; shadows++; }
+  });
+  SOFT_RELOAD.shadowPending = true;
+  frameNo = 0;
+
+  // 后处理 RT（电影档）同样重建；均衡/流畅档不走后处理，但重建也不影响画面
+  if (POST.ready && POST.supported) createPostTargets();
+  try { if (renderer.renderLists && renderer.renderLists.dispose) renderer.renderLists.dispose(); } catch (e) { }
+  try { renderer.resetState(); } catch (e) { }
+  if (!ENV.cheapMats && SKY.envRT && typeof refreshEnvironment === 'function') { try { refreshEnvironment(); } catch (e) { } }
+
+  // 重传 + 立即重绘一帧，让回到前台的画面马上恢复；之后游戏循环照常继续，不重置任何状态
+  renderFrame(0, performance.now() / 1000);
+  SOFT_RELOAD.count++; SOFT_RELOAD.lastReason = reason; SOFT_RELOAD.lastAt = Date.now();
+  SOFT_RELOAD.textures = textures.size; SOFT_RELOAD.geometries = geometries.size;
+  return { textures: textures.size, geometries: geometries.size, materials: materials.size, shadows, reason };
 }
 
 /* ------------------------------ 截图 ------------------------------ */
@@ -12751,6 +12840,7 @@ function updateHUD(dt, t) {
    ========================================================================== */
 let lastFrameTime = 0;
 let bootDone = false;
+let pageWasHidden = !!document.hidden;
 
 function setLoader(progress, text) {
   const pct = $('#loader-pct'), st = $('#loader-status');
@@ -12986,10 +13076,21 @@ window.addEventListener('DOMContentLoaded', () => {
   boot().catch(err => showFatal(err));
 });
 
-// 页面完全隐藏时释放音频（回到页面由用户操作恢复）
+// 页面切到后台：释放音频；从后台回到前台：软刷新渲染资源（保留全部游戏状态，见 60-post.js softReloadRendering）
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && SOUND && SOUND.ctx && SOUND.ctx.state === 'running') { try { SOUND.ctx.suspend(); } catch (e) { } }
-  else if (!document.hidden && SOUND && SOUND.enabled && SOUND.ctx && SOUND.ctx.state === 'suspended') { try { SOUND.ctx.resume(); } catch (e) { } }
+  if (document.hidden) {
+    pageWasHidden = true;
+    if (SOUND && SOUND.ctx && SOUND.ctx.state === 'running') { try { SOUND.ctx.suspend(); } catch (e) { } }
+    return;
+  }
+  const returning = pageWasHidden;
+  pageWasHidden = false;
+  if (SOUND && SOUND.enabled && SOUND.ctx && SOUND.ctx.state === 'suspended') { try { SOUND.ctx.resume(); } catch (e) { } }
+  if (returning && bootDone) softReloadRendering('visibility-visible');
+});
+// 部分手机浏览器从 bfcache 直接恢复页面时不发 visibilitychange，用 pageshow 兜底
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted && bootDone) softReloadRendering('pageshow');
 });
 
 </script>
