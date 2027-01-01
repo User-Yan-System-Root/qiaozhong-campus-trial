@@ -854,7 +854,7 @@ body.flying #crosshair::after { border-color: rgba(130,205,255,0.9); box-shadow:
   (function () {
     var pctEl = document.getElementById('loader-pct'), stEl = document.getElementById('loader-status');
     if (!pctEl || !stEl || !window.setInterval) return;
-    var TOTAL = +"01398999";
+    var TOTAL = +"01402276";
     var fileProto = location.protocol === 'file:';
     var stopped = false, timer = 0;
     function received() {
@@ -7736,7 +7736,7 @@ function clearPvpState() {
     else if (c.baseMaxHp) { c.maxHp = c.baseMaxHp; c.hp = Math.min(c.hp, c.maxHp); }
     c.pvpAngry = false; c.pvpWeapon = null; c.atkCd = 0; c.switchCd = 0; c.knock = null;
     if (typeof npcNavClear === 'function') npcNavClear(c);
-    if (c.nav && c.nav.breakB && c.nav.breakB.mesh) { try { c.nav.breakB.mesh.scale.setScalar(1); } catch (e) { } }
+    if (c.nav && c.nav.breakB && c.nav.breakB.mesh) { try { c.nav.breakB.mesh.scale.setScalar(c.nav.breakB.baseScale || 1); } catch (e) { } }
     if (c.kind === 'runner') { c.attackT = 0; c.attackType = 'punch'; c.nextAttack = 'kick'; }
   }
   for (const gd of (GAME.guards || [])) { gd.state = 'idle'; gd.attackAt = 0; }
@@ -7995,16 +7995,80 @@ function playPickupSound() {
 
 /* ------------------------------ 拾取 / 放置 ------------------------------ */
 function blockCellKey(x, y, z) { return x.toFixed(2) + ',' + y.toFixed(2) + ',' + z.toFixed(2); }
+/** 玩家放的方块（木板 / 羊毛）：按「相邻 6 格有没有方块」只生成露在外面的面。
+ *  两个方块贴在一起时，互相贴着的那两个面本来是完全重合的 → 会 z-fighting（花斑、黑点、一条条缝）。
+ *  只画露在外面的面就没有重合面了，也不会像整体缩小那样漏出背景缝。 */
+const BLOCK_FACE_DEFS = [
+  { d: [1, 0, 0], n: [1, 0, 0], v: [[0.5, -0.5, 0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [0.5, 0.5, 0.5]] },
+  { d: [-1, 0, 0], n: [-1, 0, 0], v: [[-0.5, -0.5, -0.5], [-0.5, -0.5, 0.5], [-0.5, 0.5, 0.5], [-0.5, 0.5, -0.5]] },
+  { d: [0, 1, 0], n: [0, 1, 0], v: [[-0.5, 0.5, 0.5], [0.5, 0.5, 0.5], [0.5, 0.5, -0.5], [-0.5, 0.5, -0.5]] },
+  { d: [0, -1, 0], n: [0, -1, 0], v: [[-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, -0.5, 0.5], [-0.5, -0.5, 0.5]] },
+  { d: [0, 0, 1], n: [0, 0, 1], v: [[-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.5, 0.5, 0.5], [-0.5, 0.5, 0.5]] },
+  { d: [0, 0, -1], n: [0, 0, -1], v: [[0.5, -0.5, -0.5], [-0.5, -0.5, -0.5], [-0.5, 0.5, -0.5], [0.5, 0.5, -0.5]] }
+];
+const BLOCK_GEO_CACHE = {};
+const BLOCK_MAT_CACHE = {};
+function placedBlockMaterial(kind) {
+  let m = BLOCK_MAT_CACHE[kind];
+  if (!m) { m = new THREE.MeshStandardMaterial({ map: ITEM_TEX[kind], roughness: kind === 'white_wool' ? 0.96 : 0.82 }); BLOCK_MAT_CACHE[kind] = m; }
+  return m;
+}
+/** mask：第 f 位 = 这一面被相邻方块的挡住了（不生成） */
+function placedBlockGeometry(mask) {
+  if (BLOCK_GEO_CACHE[mask]) return BLOCK_GEO_CACHE[mask];
+  const pos = [], nor = [], uv = [], idx = [];
+  let n = 0;
+  for (let f = 0; f < 6; f++) {
+    if (mask & (1 << f)) continue;
+    const def = BLOCK_FACE_DEFS[f];
+    for (let i = 0; i < 4; i++) { pos.push(def.v[i][0], def.v[i][1], def.v[i][2]); nor.push(def.n[0], def.n[1], def.n[2]); }
+    uv.push(0, 0, 1, 0, 1, 1, 0, 1);
+    idx.push(n, n + 1, n + 2, n, n + 2, n + 3); n += 4;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeBoundingSphere();
+  BLOCK_GEO_CACHE[mask] = g;
+  return g;
+}
+function placedBlockAt(x, y, z) {
+  const key = blockCellKey(x, y, z);
+  for (const b of (WORLD.placedBlocks || [])) if (b.key === key) return b;
+  return null;
+}
+/** 重新算这个方块要画哪几个面（相邻格有方块就挡掉那面） */
+function refreshPlacedBlockMesh(b, force) {
+  if (!b || !b.mesh || (b.kind !== 'oak_planks' && b.kind !== 'white_wool')) return;
+  let mask = 0;
+  for (let f = 0; f < 6; f++) { const d = BLOCK_FACE_DEFS[f].d; if (placedBlockAt(b.x + d[0], b.y + d[1], b.z + d[2])) mask |= (1 << f); }
+  if (!force && b.mask === mask) return;
+  b.mask = mask;
+  b.mesh.geometry = placedBlockGeometry(mask);
+}
+function refreshPlacedBlockNeighbours(x, y, z) {
+  for (let f = 0; f < 6; f++) { const d = BLOCK_FACE_DEFS[f].d; const nb = placedBlockAt(x + d[0], y + d[1], z + d[2]); if (nb) refreshPlacedBlockMesh(nb, false); }
+}
 function placeBlockAt(kind, x, y, z) {
   if (!ITEM_DEFS[kind] || !ITEM_DEFS[kind].block) return null;
   WORLD.placedBlocks = WORLD.placedBlocks || [];
   const key = blockCellKey(x, y, z);
   if (WORLD.placedBlocks.some(b => b.key === key)) return null;
   // 玩家放的方块永不消失（以前超过 260 块会把最早的挤掉，堆高了飞下去会发现下面的方块和碰撞箱都没了）
-  const mesh = makeItemMesh(kind, { block: true }); mesh.position.set(x, y, z); mesh.castShadow = true; mesh.receiveShadow = true; scene.add(mesh);
+  initItemTextures();
+  // 木板 / 羊毛：只画露在外面的面（见 placedBlockGeometry）——相邻方块贴着的面不重叠，不会有 z-fighting 花斑/黑缝
+  let mesh;
+  if (kind === 'oak_planks' || kind === 'white_wool') mesh = new THREE.Mesh(placedBlockGeometry(0), placedBlockMaterial(kind));
+  else mesh = makeItemMesh(kind, { block: true });
+  mesh.position.set(x, y, z);
+  mesh.castShadow = true; mesh.receiveShadow = true; scene.add(mesh);
   const col = addCollider(x - 0.5, x + 0.5, y - 0.5, y + 0.5, z - 0.5, z + 0.5, { tag: 'placed-block', climbable: true });
-  const b = { kind, x, y, z, mesh, col, key };
+  const b = { kind, x, y, z, mesh, col, key, baseScale: 1, mask: 0 };
   WORLD.placedBlocks.push(b);
+  refreshPlacedBlockMesh(b, true);
+  refreshPlacedBlockNeighbours(x, y, z);
   return b;
 }
 function removePlacedBlock(b, silent) {
@@ -8012,6 +8076,7 @@ function removePlacedBlock(b, silent) {
   if (b.mesh && b.mesh.parent) b.mesh.parent.remove(b.mesh);
   if (b.col) { const i = COLLIDERS.indexOf(b.col); if (i >= 0) COLLIDERS.splice(i, 1); }
   const i = (WORLD.placedBlocks || []).indexOf(b); if (i >= 0) WORLD.placedBlocks.splice(i, 1);
+  refreshPlacedBlockNeighbours(b.x, b.y, b.z);
   if (!silent && typeof spawnHitSparks === 'function') spawnHitSparks(new THREE.Vector3(b.x, b.y, b.z), 8, 'melee');
 }
 function resetPlacedBlocks() {
@@ -8245,7 +8310,7 @@ function launchWorldItem(e, dir, speed) {
 /** 取消正在进行的方块挖掘并恢复方块外观 */
 function resetBlockBreak() {
   const b = ITEM_WORLD.breakBlock;
-  if (b && b.mesh) { try { b.mesh.scale.setScalar(1); } catch (e) { } }
+  if (b && b.mesh) { try { b.mesh.scale.setScalar(b.baseScale || 1); } catch (e) { } }
   ITEM_WORLD.breakBlock = null; ITEM_WORLD.breakT = 0;
 }
 /** 长按挖方块：必须一直按住攻击键、准星一直对着同一块方块，约 0.45 秒后挖掉（PVP / 普通模式通用） */
@@ -8266,10 +8331,10 @@ function updateBlockBreaking(dt) {
   // 挖掘进度反馈：方块越挖越明显地轻微晃动
   if (b.mesh) {
     const k = Math.min(0.07, ITEM_WORLD.breakT / need * 0.07);
-    b.mesh.scale.setScalar(1 + k * Math.sin(ITEM_WORLD.breakT * 55));
+    b.mesh.scale.setScalar((b.baseScale || 1) * (1 + k * Math.sin(ITEM_WORLD.breakT * 55)));
   }
   if (ITEM_WORLD.breakT >= need) {
-    if (b.mesh) b.mesh.scale.setScalar(1);
+    if (b.mesh) b.mesh.scale.setScalar(b.baseScale || 1);
     removePlacedBlock(b);
     ITEM_WORLD.breakBlock = null; ITEM_WORLD.breakT = 0;
   }
