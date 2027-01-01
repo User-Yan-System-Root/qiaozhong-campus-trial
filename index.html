@@ -854,7 +854,7 @@ body.flying #crosshair::after { border-color: rgba(130,205,255,0.9); box-shadow:
   (function () {
     var pctEl = document.getElementById('loader-pct'), stEl = document.getElementById('loader-status');
     if (!pctEl || !stEl || !window.setInterval) return;
-    var TOTAL = +"01402276";
+    var TOTAL = +"01402615";
     var fileProto = location.protocol === 'file:';
     var stopped = false, timer = 0;
     function received() {
@@ -7562,7 +7562,15 @@ function updateHandModel(force = false) {
   hand.userData.empty.visible = !kind;
   if (!kind) return;
   const item = makeItemMesh(kind);
-  item.traverse(o => { if (o.isMesh) { o.material.depthTest = false; o.renderOrder = 991; o.castShadow = false; o.receiveShadow = false; o.frustumCulled = false; } });
+  // 手持模型要画在场景之上，所以关掉 depthTest；但球类 / 方块的材质是从 ITEM_MESH_SHARED 共用的，
+  // 直接改 o.material.depthTest 会把场景里所有同类球 / 物品的材质一起关掉深度测试（连发排球时满屏穿模、乱叠）。
+  // 这里先给手持模型克隆一份自己的材质，再改克隆体；世界里共用的几何体 / 材质保持原样。
+  item.traverse(o => {
+    if (!o.isMesh) return;
+    const prep = m => { const c = m.clone(); c.depthTest = false; return c; };
+    o.material = Array.isArray(o.material) ? o.material.map(prep) : prep(o.material);
+    o.renderOrder = 991; o.castShadow = false; o.receiveShadow = false; o.frustumCulled = false;
+  });
   // 不同物品的握持姿态
   if (kind === 'bat') { item.position.set(0, -0.16, -0.2); item.rotation.set(-0.9, 0.15, 0.5); }
   else if (kind === 'racket') { item.position.set(0, -0.2, -0.22); item.rotation.set(-1.0, 0.2, 0.45); }
